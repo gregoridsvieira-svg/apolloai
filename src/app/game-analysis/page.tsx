@@ -30,21 +30,13 @@ const gameMetaMap: Record<string, { name: string; pool: string; bonus: string; b
     odds: '1 in 302,575,350',
     color: 'hsl(217, 91%, 65%)',
   },
-  cash4life: {
-    name: 'Cash4Life',
-    pool: '1–60',
-    bonus: 'Cash Ball',
-    bonusPool: '1–4',
-    odds: '1 in 21,846,048',
+  'millionaire-for-life': {
+    name: 'Millionaire for Life',
+    pool: '1–50',
+    bonus: 'Millionaire Ball',
+    bonusPool: '1–20',
+    odds: '1 in 22,900,000',
     color: 'hsl(142, 71%, 55%)',
-  },
-  'lucky-for-life': {
-    name: 'Lucky for Life',
-    pool: '1–48',
-    bonus: 'Lucky Ball',
-    bonusPool: '1–18',
-    odds: '1 in 30,821,472',
-    color: 'hsl(262, 83%, 65%)',
   },
   pick3: {
     name: 'Pick 3',

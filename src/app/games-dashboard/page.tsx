@@ -15,35 +15,51 @@ const gamesMeta: Record<string, {
   color: 'red' | 'blue' | 'purple' | 'green' | 'orange';
   bonusLabel?: string; bonusVariant?: 'gold' | 'red' | 'white';
 }> = {
-  powerball:       { name: 'Powerball',      shortName: 'PB',  drawDays: 'Mon · Wed · Sat', color: 'red',    bonusLabel: 'PB',  bonusVariant: 'red'  },
-  'mega-millions': { name: 'Mega Millions',  shortName: 'MM',  drawDays: 'Tue · Fri',       color: 'blue',   bonusLabel: 'MB',  bonusVariant: 'gold' },
-  cash4life:       { name: 'Cash4Life',      shortName: 'C4L', drawDays: 'Daily',            color: 'green',  bonusLabel: 'CB',  bonusVariant: 'gold' },
-  'lucky-for-life':{ name: 'Lucky for Life', shortName: 'LFL', drawDays: 'Mon · Thu',        color: 'purple', bonusLabel: 'LB',  bonusVariant: 'gold' },
-  pick3:           { name: 'Pick 3',         shortName: 'P3',  drawDays: 'Daily (2x)',       color: 'orange' },
-  pick4:           { name: 'Pick 4',         shortName: 'P4',  drawDays: 'Daily (2x)',       color: 'orange' },
+  powerball:              { name: 'Powerball',            shortName: 'PB',  drawDays: 'Mon · Wed · Sat', color: 'red',    bonusLabel: 'PB',  bonusVariant: 'red'  },
+  'mega-millions':        { name: 'Mega Millions',        shortName: 'MM',  drawDays: 'Tue · Fri',       color: 'blue',   bonusLabel: 'MB',  bonusVariant: 'gold' },
+  'millionaire-for-life': { name: 'Millionaire for Life', shortName: 'MFL', drawDays: 'Daily',           color: 'green',  bonusLabel: 'MB',  bonusVariant: 'gold' },
+  pick3:                  { name: 'Pick 3',               shortName: 'P3',  drawDays: 'Daily (2x)',      color: 'orange' },
+  pick4:                  { name: 'Pick 4',               shortName: 'P4',  drawDays: 'Daily (2x)',      color: 'orange' },
 };
 
 // Real draw schedules per game (ET times, days of week: 0=Sun,1=Mon,...,6=Sat)
-const drawSchedules: Record<string, { days: number[]; hour: number; minute: number }> = {
-  powerball:        { days: [1, 3, 6], hour: 22, minute: 59 }, // Mon, Wed, Sat 10:59 PM ET
-  'mega-millions':  { days: [2, 5],    hour: 23, minute: 0  }, // Tue, Fri 11:00 PM ET
-  cash4life:        { days: [0,1,2,3,4,5,6], hour: 21, minute: 0 }, // Daily 9:00 PM ET
-  'lucky-for-life': { days: [1, 4],    hour: 21, minute: 38 }, // Mon, Thu 9:38 PM ET
-  pick3:            { days: [0,1,2,3,4,5,6], hour: 22, minute: 30 }, // Daily evening 10:30 PM ET
-  pick4:            { days: [0,1,2,3,4,5,6], hour: 22, minute: 30 }, // Daily evening 10:30 PM ET
+// NOTE: Cash4Life and Lucky for Life ended Feb 21, 2026 — replaced by Millionaire for Life
+const drawSchedules: Record<string, { days: number[]; hour: number; minute: number; drawTimeLabel: string }> = {
+  powerball:              { days: [1, 3, 6],          hour: 22, minute: 59, drawTimeLabel: '10:59 PM ET' }, // Mon, Wed, Sat
+  'mega-millions':        { days: [2, 5],             hour: 23, minute: 0,  drawTimeLabel: '11:00 PM ET' }, // Tue, Fri
+  'millionaire-for-life': { days: [0,1,2,3,4,5,6],   hour: 23, minute: 15, drawTimeLabel: '11:15 PM ET' }, // Daily
+  pick3:                  { days: [0,1,2,3,4,5,6],   hour: 19, minute: 30, drawTimeLabel: '7:30 PM ET'  }, // Daily evening
+  pick4:                  { days: [0,1,2,3,4,5,6],   hour: 19, minute: 30, drawTimeLabel: '7:30 PM ET'  }, // Daily evening
 };
 
+// Jackpot fallback values — used when Supabase has no snapshot yet
+const jackpotFallbacks: Record<string, string> = {
+  powerball:              '$101M',
+  'mega-millions':        '$50M',
+  'millionaire-for-life': '$1M/yr',
+  pick3:                  '$500',
+  pick4:                  '$5,000',
+};
+
+/**
+ * Compute the next draw date/time in ET timezone.
+ * Uses UTC-4 (EDT, March–November) for accurate ET countdown.
+ */
 function getNextDrawDateTime(gameId: string): { date: string; time: string } {
   const schedule = drawSchedules[gameId];
   if (!schedule) return { date: '', time: '22:00' };
 
+  // Convert current time to ET (EDT = UTC-4 in March)
   const now = new Date();
-  // Try up to 8 days ahead to find the next draw day
+  const etOffsetMs = -4 * 60 * 60 * 1000; // EDT: UTC-4
+  const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
+  const etNow = new Date(utcMs + etOffsetMs);
+
   for (let i = 0; i <= 7; i++) {
-    const candidate = new Date(now);
-    candidate.setDate(now.getDate() + i);
+    const candidate = new Date(etNow);
+    candidate.setDate(etNow.getDate() + i);
     candidate.setHours(schedule.hour, schedule.minute, 0, 0);
-    if (schedule.days.includes(candidate.getDay()) && candidate.getTime() > now.getTime()) {
+    if (schedule.days.includes(candidate.getDay()) && candidate.getTime() > etNow.getTime()) {
       const yyyy = candidate.getFullYear();
       const mm = String(candidate.getMonth() + 1).padStart(2, '0');
       const dd = String(candidate.getDate()).padStart(2, '0');
@@ -237,13 +253,13 @@ export default function GamesDashboardPage() {
 
   // Build game cards from live jackpot data
   const buildGameCards = () => {
-    const gameOrder = ['powerball', 'mega-millions', 'cash4life', 'lucky-for-life', 'pick3', 'pick4'];
+    const gameOrder = ['powerball', 'mega-millions', 'millionaire-for-life', 'pick3', 'pick4'];
     return gameOrder.map((gameId) => {
       const meta = gamesMeta[gameId];
       const snap = jackpots.find((j) => j.gameId === gameId);
       const lastDraw = recentDraws.find((d) => d.gameId === gameId);
 
-      // Use Supabase nextDrawDate if available, otherwise compute from schedule
+      // Use Supabase nextDrawDate if available, otherwise compute from schedule in ET
       const scheduleNext = getNextDrawDateTime(gameId);
       const nextDrawDate = snap?.nextDrawDate || scheduleNext.date;
       const nextDrawTime = snap?.nextDrawTime || scheduleNext.time;
@@ -252,7 +268,7 @@ export default function GamesDashboardPage() {
         id: gameId,
         name: meta.name,
         shortName: meta.shortName,
-        jackpot: snap?.jackpotAmount || '—',
+        jackpot: snap?.jackpotAmount || jackpotFallbacks[gameId] || '—',
         jackpotLabel: 'Est. Jackpot',
         nextDrawDate,
         nextDrawTime,

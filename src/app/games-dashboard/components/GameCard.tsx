@@ -76,36 +76,51 @@ function useCountdown(targetDate: string, targetTime: string) {
     const updateCountdown = () => {
       const now = new Date();
 
+      // Convert current time to ET (EDT = UTC-4 in March–November, EST = UTC-5 Nov–March)
+      // Approximate: use UTC-4 (EDT) for spring/summer, UTC-5 (EST) for fall/winter
+      const month = now.getUTCMonth(); // 0=Jan, 11=Dec
+      const etOffsetHours = (month >= 2 && month <= 10) ? -4 : -5; // EDT Mar-Nov, EST Nov-Mar
+      const etOffsetMs = etOffsetHours * 60 * 60 * 1000;
+      const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
+      const etNow = new Date(utcMs + etOffsetMs);
+
       let target: Date | null = null;
 
-      // If we have a real nextDrawDate from Supabase, use it
       if (targetDate) {
-        // Combine date + time (time is in HH:MM format, ET)
+        // Parse the target date as an ET date, combine with the draw time
         const timePart = targetTime || '22:00';
         const [hh, mm] = timePart.split(':').map(Number);
-        const candidate = new Date(targetDate);
-        candidate.setHours(hh, mm, 0, 0);
-        if (candidate.getTime() > now.getTime()) {
-          target = candidate;
+        // Build the target as an ET datetime
+        const [yyyy, mo, dd] = targetDate.split('-').map(Number);
+        const etTarget = new Date(yyyy, mo - 1, dd, hh, mm, 0, 0);
+        // etTarget is in local time — convert to UTC for comparison
+        // We need to express etTarget as UTC: etTarget_UTC = etTarget_ET - etOffset
+        const etTargetUTC = new Date(etTarget.getTime() - etOffsetMs);
+        if (etTargetUTC.getTime() > now.getTime()) {
+          target = etTargetUTC;
         }
       }
 
-      // Fallback: compute next draw from schedule if no valid target
+      // Fallback: compute next occurrence of the draw time in ET
       if (!target) {
-        // Default: next occurrence of 10:59 PM
-        const fallback = new Date(now);
-        fallback.setHours(22, 59, 0, 0);
-        if (fallback.getTime() <= now.getTime()) {
-          fallback.setDate(fallback.getDate() + 1);
+        const timePart = targetTime || '22:59';
+        const [hh, mm] = timePart.split(':').map(Number);
+        // Build candidate in ET for today
+        const etCandidate = new Date(etNow);
+        etCandidate.setHours(hh, mm, 0, 0);
+        if (etCandidate.getTime() <= etNow.getTime()) {
+          etCandidate.setDate(etCandidate.getDate() + 1);
         }
-        target = fallback;
+        // Convert back to UTC
+        target = new Date(etCandidate.getTime() - etOffsetMs);
       }
 
       const diff = target.getTime() - now.getTime();
       if (diff > 0) {
-        const hours = Math.floor(diff / (1000 * 60 * 60));
-        const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-        const seconds = Math.floor((diff % (1000 * 60)) / 1000);
+        const totalSeconds = Math.floor(diff / 1000);
+        const hours = Math.floor(totalSeconds / 3600);
+        const minutes = Math.floor((totalSeconds % 3600) / 60);
+        const seconds = totalSeconds % 60;
         setTimeLeft({ hours, minutes, seconds });
       } else {
         setTimeLeft({ hours: 0, minutes: 0, seconds: 0 });

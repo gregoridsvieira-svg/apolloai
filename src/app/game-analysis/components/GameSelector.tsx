@@ -4,12 +4,11 @@ import React, { useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 
 const games = [
-  { id: 'powerball', name: 'Powerball', short: 'PB', color: 'hsl(0, 84%, 65%)' },
-  { id: 'mega-millions', name: 'Mega Millions', short: 'MM', color: 'hsl(217, 91%, 65%)' },
-  { id: 'cash4life', name: 'Cash4Life', short: 'C4L', color: 'hsl(142, 71%, 55%)' },
-  { id: 'lucky-for-life', name: 'Lucky for Life', short: 'LFL', color: 'hsl(262, 83%, 65%)' },
-  { id: 'pick3', name: 'Pick 3', short: 'P3', color: 'hsl(38, 92%, 60%)' },
-  { id: 'pick4', name: 'Pick 4', short: 'P4', color: 'hsl(38, 92%, 60%)' },
+  { id: 'powerball',              name: 'Powerball',            short: 'PB',  color: 'hsl(0, 84%, 65%)'   },
+  { id: 'mega-millions',          name: 'Mega Millions',        short: 'MM',  color: 'hsl(217, 91%, 65%)' },
+  { id: 'millionaire-for-life',   name: 'Millionaire for Life', short: 'MFL', color: 'hsl(142, 71%, 55%)' },
+  { id: 'pick3',                  name: 'Pick 3',               short: 'P3',  color: 'hsl(38, 92%, 60%)'  },
+  { id: 'pick4',                  name: 'Pick 4',               short: 'P4',  color: 'hsl(38, 92%, 60%)'  },
 ];
 
 interface GameSelectorProps {

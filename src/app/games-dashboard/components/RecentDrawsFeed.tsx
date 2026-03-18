@@ -12,28 +12,25 @@ interface RecentDrawsFeedProps {
 }
 
 const gameColorMap: Record<string, string> = {
-  powerball:        'hsl(0, 84%, 65%)',
-  'mega-millions':  'hsl(217, 91%, 65%)',
-  cash4life:        'hsl(142, 71%, 55%)',
-  'lucky-for-life': 'hsl(38, 92%, 60%)',
-  pick3:            'hsl(262, 83%, 65%)',
-  pick4:            'hsl(262, 83%, 65%)',
+  powerball:              'hsl(0, 84%, 65%)',
+  'mega-millions':        'hsl(217, 91%, 65%)',
+  'millionaire-for-life': 'hsl(142, 71%, 55%)',
+  pick3:                  'hsl(262, 83%, 65%)',
+  pick4:                  'hsl(262, 83%, 65%)',
 };
 
 const gameShortMap: Record<string, string> = {
-  powerball:        'PB',
-  'mega-millions':  'MM',
-  cash4life:        'C4L',
-  'lucky-for-life': 'LFL',
-  pick3:            'P3',
-  pick4:            'P4',
+  powerball:              'PB',
+  'mega-millions':        'MM',
+  'millionaire-for-life': 'MFL',
+  pick3:                  'P3',
+  pick4:                  'P4',
 };
 
 const bonusVariantMap: Record<string, 'gold' | 'red' | 'white'> = {
-  powerball:        'red',
-  'mega-millions':  'gold',
-  cash4life:        'gold',
-  'lucky-for-life': 'gold',
+  powerball:              'red',
+  'mega-millions':        'gold',
+  'millionaire-for-life': 'gold',
 };
 
 export default function RecentDrawsFeed({ draws }: RecentDrawsFeedProps) {

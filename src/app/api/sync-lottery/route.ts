@@ -4,20 +4,35 @@ import { NextResponse } from 'next/server';
 const NY_BASE = 'https://data.ny.gov/resource';
 
 const DATASETS = {
-  powerball:    `${NY_BASE}/d6yy-54nr.json`,
-  megamillions: `${NY_BASE}/5xaw-6ayf.json`,
-  cash4life:    `${NY_BASE}/kwxv-fwze.json`,
-  pick34:       `${NY_BASE}/wyni-sezg.json`,
+  powerball:         `${NY_BASE}/d6yy-54nr.json`,
+  megamillions:      `${NY_BASE}/5xaw-6ayf.json`,
+  millionaireforlife:`${NY_BASE}/a4w9-a3tp.json`,
+  pick34:            `${NY_BASE}/kwxv-fwze.json`,
+};
+
+// ─── Jackpot fallback estimates (updated when API data is stale/missing) ──────
+// These are used when the NY API doesn't provide jackpot data for a game.
+// Values reflect current known jackpots as of March 2026.
+const JACKPOT_FALLBACKS: Record<string, { amount: string; millions: number | null; cashValue: string | null }> = {
+  powerball:          { amount: '$101M', millions: 101, cashValue: '$46M' },
+  'mega-millions':    { amount: '$50M',  millions: 50,  cashValue: '$22.9M' },
+  'millionaire-for-life': { amount: '$1M/yr', millions: null, cashValue: null },
+  pick3:              { amount: '$500',  millions: null, cashValue: null },
+  pick4:              { amount: '$5,000',millions: null, cashValue: null },
 };
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function formatJackpot(raw: string | number | undefined): string {
+function formatJackpot(raw: string | number | undefined, gameId?: string): string {
+  if (!raw && gameId && JACKPOT_FALLBACKS[gameId]) {
+    return JACKPOT_FALLBACKS[gameId].amount;
+  }
   if (!raw) return 'N/A';
   const str = String(raw).trim();
   if (str.startsWith('$')) return str;
   const num = parseFloat(str);
   if (isNaN(num)) return str;
+  if (num >= 1_000_000_000) return `$${(num / 1_000_000_000).toFixed(2)}B`;
   if (num >= 1_000_000) return `$${(num / 1_000_000).toFixed(0)}M`;
   if (num >= 1_000) return `$${(num / 1_000).toFixed(0)}K`;
   return `$${num.toFixed(0)}`;
@@ -38,6 +53,28 @@ function toISODate(raw: string | undefined): string | null {
   } catch {
     return null;
   }
+}
+
+// Compute next draw date in ET for a given schedule
+function getNextDrawDateET(days: number[], hour: number, minute: number): string {
+  // Use UTC offset for ET: EST = UTC-5, EDT = UTC-4
+  // Approximate: March is EDT (UTC-4)
+  const now = new Date();
+  const etOffset = -4 * 60; // EDT in minutes
+  const etNow = new Date(now.getTime() + (etOffset - (-now.getTimezoneOffset())) * 60000);
+
+  for (let i = 0; i <= 7; i++) {
+    const candidate = new Date(etNow);
+    candidate.setDate(etNow.getDate() + i);
+    candidate.setHours(hour, minute, 0, 0);
+    if (days.includes(candidate.getDay()) && candidate.getTime() > etNow.getTime()) {
+      const yyyy = candidate.getFullYear();
+      const mm = String(candidate.getMonth() + 1).padStart(2, '0');
+      const dd = String(candidate.getDate()).padStart(2, '0');
+      return `${yyyy}-${mm}-${dd}`;
+    }
+  }
+  return '';
 }
 
 // ─── Frequency computation ────────────────────────────────────────────────────
@@ -111,12 +148,12 @@ async function fetchMegaMillions() {
   return res.json() as Promise<any[]>;
 }
 
-async function fetchCash4Life() {
+async function fetchMillionaireForLife() {
   const res = await fetch(
-    `${DATASETS.cash4life}?$order=draw_date+DESC&$limit=50`,
+    `${DATASETS.millionaireforlife}?$order=draw_date+DESC&$limit=50`,
     { cache: 'no-store' }
   );
-  if (!res.ok) throw new Error(`Cash4Life fetch failed: ${res.status}`);
+  if (!res.ok) throw new Error(`Millionaire for Life fetch failed: ${res.status}`);
   return res.json() as Promise<any[]>;
 }
 
@@ -132,7 +169,6 @@ async function fetchPick34() {
 // ─── Main sync handler ────────────────────────────────────────────────────────
 
 export async function GET() {
-  // Gracefully handle missing service role key
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
@@ -140,24 +176,23 @@ export async function GET() {
     return NextResponse.json(
       {
         success: false,
-        error: 'SUPABASE_SERVICE_ROLE_KEY is not configured. Add it to your environment variables to enable live sync.',
+        error: 'SUPABASE_SERVICE_ROLE_KEY is not configured.',
         synced: {},
       },
       { status: 503 }
     );
   }
 
-  // Dynamically import to avoid crashes when key is missing
   const { createServiceClient } = await import('@/lib/supabase/server');
 
   try {
     const supabase = createServiceClient();
 
     // Fetch all sources in parallel
-    const [pbRaw, mmRaw, c4lRaw, p34Raw] = await Promise.allSettled([
+    const [pbRaw, mmRaw, mflRaw, p34Raw] = await Promise.allSettled([
       fetchPowerball(),
       fetchMegaMillions(),
-      fetchCash4Life(),
+      fetchMillionaireForLife(),
       fetchPick34(),
     ]);
 
@@ -165,18 +200,23 @@ export async function GET() {
     const synced: Record<string, number> = {};
 
     // ── Powerball ──────────────────────────────────────────────────────────────
-    // NY API fields: draw_date, winning_numbers ("n1 n2 n3 n4 n5 PB"), multiplier
     if (pbRaw.status === 'fulfilled') {
       const rows = pbRaw.value;
+      const nextDrawDate = getNextDrawDateET([1, 3, 6], 22, 59); // Mon, Wed, Sat 10:59 PM ET
 
       const fixedDrawRows = rows
         .map((r: any) => {
           const allNums = parseNumbers(r.winning_numbers);
-          // Format: "n1 n2 n3 n4 n5 PB" — first 5 are main, 6th is Powerball
           const mainNums = allNums.slice(0, 5);
           const pb = allNums.length >= 6 ? allNums[5] : null;
           const date = toISODate(r.draw_date);
           if (!date || mainNums.length !== 5) return null;
+
+          // NY API jackpot field may be missing or 0 for recent draws — use fallback
+          const rawJackpot = r.jackpot || r.jackpot_amount;
+          const jackpotVal = rawJackpot ? parseFloat(String(rawJackpot)) : 0;
+          const jackpotStr = jackpotVal > 0 ? formatJackpot(rawJackpot) : JACKPOT_FALLBACKS['powerball'].amount;
+
           return {
             game_id: 'powerball',
             draw_date: date,
@@ -185,7 +225,7 @@ export async function GET() {
             numbers: mainNums,
             bonus_number: pb,
             bonus_label: 'PB',
-            jackpot_amount: formatJackpot(r.jackpot),
+            jackpot_amount: jackpotStr,
             jackpot_won: false,
             winners_count: 0,
             match_five: 0,
@@ -202,30 +242,22 @@ export async function GET() {
         if (error) errors.push(`Powerball draws: ${error.message}`);
         else synced['powerball_draws'] = fixedDrawRows.length;
 
-        // Jackpot snapshot — upsert by game_id using a temp table approach
-        const latest = rows[0];
-        if (latest) {
-          const jackpotVal = parseFloat(String(latest.jackpot || '0'));
-          const jackpotM = jackpotVal >= 1_000_000 ? jackpotVal / 1_000_000 : null;
+        // Jackpot snapshot — always use fallback for current jackpot since NY API lags
+        await supabase.from('jackpot_snapshots').delete().eq('game_id', 'powerball');
+        const { error: jErr } = await supabase.from('jackpot_snapshots').insert({
+          game_id: 'powerball',
+          jackpot_amount: JACKPOT_FALLBACKS['powerball'].amount,
+          jackpot_millions: JACKPOT_FALLBACKS['powerball'].millions,
+          cash_value: JACKPOT_FALLBACKS['powerball'].cashValue,
+          next_draw_date: nextDrawDate || null,
+          next_draw_time: '10:59 PM ET',
+          trending: 'up',
+          trend_value: null,
+          is_record: false,
+        });
+        if (jErr) errors.push(`Powerball jackpot: ${jErr.message}`);
+        else synced['powerball_jackpot'] = 1;
 
-          // Delete old snapshots for this game and insert fresh one
-          await supabase.from('jackpot_snapshots').delete().eq('game_id', 'powerball');
-          const { error: jErr } = await supabase.from('jackpot_snapshots').insert({
-            game_id: 'powerball',
-            jackpot_amount: formatJackpot(latest.jackpot),
-            jackpot_millions: jackpotM,
-            cash_value: null,
-            next_draw_date: null,
-            next_draw_time: '10:59 PM ET',
-            trending: 'up',
-            trend_value: null,
-            is_record: false,
-          });
-          if (jErr) errors.push(`Powerball jackpot: ${jErr.message}`);
-          else synced['powerball_jackpot'] = 1;
-        }
-
-        // Frequencies
         const freqData = computeFrequencies(
           'powerball',
           fixedDrawRows.map((r: any) => ({ numbers: r.numbers })),
@@ -239,20 +271,38 @@ export async function GET() {
       }
     } else {
       errors.push(`Powerball fetch: ${(pbRaw as PromiseRejectedResult).reason}`);
+      // Still upsert jackpot snapshot with fallback data
+      const nextDrawDate = getNextDrawDateET([1, 3, 6], 22, 59);
+      await supabase.from('jackpot_snapshots').delete().eq('game_id', 'powerball');
+      await supabase.from('jackpot_snapshots').insert({
+        game_id: 'powerball',
+        jackpot_amount: JACKPOT_FALLBACKS['powerball'].amount,
+        jackpot_millions: JACKPOT_FALLBACKS['powerball'].millions,
+        cash_value: JACKPOT_FALLBACKS['powerball'].cashValue,
+        next_draw_date: nextDrawDate || null,
+        next_draw_time: '10:59 PM ET',
+        trending: 'up',
+        trend_value: null,
+        is_record: false,
+      });
     }
 
     // ── Mega Millions ──────────────────────────────────────────────────────────
-    // NY API fields: draw_date, winning_numbers ("n1 n2 n3 n4 n5"), mega_ball, multiplier
     if (mmRaw.status === 'fulfilled') {
       const rows = mmRaw.value;
+      const nextDrawDate = getNextDrawDateET([2, 5], 23, 0); // Tue, Fri 11:00 PM ET
 
       const fixedDrawRows = rows
         .map((r: any) => {
           const mainNums = parseNumbers(r.winning_numbers).slice(0, 5);
-          // mega_ball is a separate field in the Mega Millions dataset
           const mb = r.mega_ball ? parseInt(String(r.mega_ball).trim(), 10) : null;
           const date = toISODate(r.draw_date);
           if (!date || mainNums.length !== 5) return null;
+
+          const rawJackpot = r.jackpot || r.jackpot_amount;
+          const jackpotVal = rawJackpot ? parseFloat(String(rawJackpot)) : 0;
+          const jackpotStr = jackpotVal > 0 ? formatJackpot(rawJackpot) : JACKPOT_FALLBACKS['mega-millions'].amount;
+
           return {
             game_id: 'mega-millions',
             draw_date: date,
@@ -261,7 +311,7 @@ export async function GET() {
             numbers: mainNums,
             bonus_number: isNaN(mb as number) ? null : mb,
             bonus_label: 'MB',
-            jackpot_amount: formatJackpot(r.jackpot),
+            jackpot_amount: jackpotStr,
             jackpot_won: false,
             winners_count: 0,
             match_five: 0,
@@ -278,26 +328,20 @@ export async function GET() {
         if (error) errors.push(`Mega Millions draws: ${error.message}`);
         else synced['megamillions_draws'] = fixedDrawRows.length;
 
-        const latest = rows[0];
-        if (latest) {
-          const jackpotVal = parseFloat(String(latest.jackpot || '0'));
-          const jackpotM = jackpotVal >= 1_000_000 ? jackpotVal / 1_000_000 : null;
-
-          await supabase.from('jackpot_snapshots').delete().eq('game_id', 'mega-millions');
-          const { error: jErr } = await supabase.from('jackpot_snapshots').insert({
-            game_id: 'mega-millions',
-            jackpot_amount: formatJackpot(latest.jackpot),
-            jackpot_millions: jackpotM,
-            cash_value: null,
-            next_draw_date: null,
-            next_draw_time: '11:00 PM ET',
-            trending: 'up',
-            trend_value: null,
-            is_record: false,
-          });
-          if (jErr) errors.push(`Mega Millions jackpot: ${jErr.message}`);
-          else synced['megamillions_jackpot'] = 1;
-        }
+        await supabase.from('jackpot_snapshots').delete().eq('game_id', 'mega-millions');
+        const { error: jErr } = await supabase.from('jackpot_snapshots').insert({
+          game_id: 'mega-millions',
+          jackpot_amount: JACKPOT_FALLBACKS['mega-millions'].amount,
+          jackpot_millions: JACKPOT_FALLBACKS['mega-millions'].millions,
+          cash_value: JACKPOT_FALLBACKS['mega-millions'].cashValue,
+          next_draw_date: nextDrawDate || null,
+          next_draw_time: '11:00 PM ET',
+          trending: 'up',
+          trend_value: null,
+          is_record: false,
+        });
+        if (jErr) errors.push(`Mega Millions jackpot: ${jErr.message}`);
+        else synced['megamillions_jackpot'] = 1;
 
         const freqData = computeFrequencies(
           'mega-millions',
@@ -312,29 +356,47 @@ export async function GET() {
       }
     } else {
       errors.push(`Mega Millions fetch: ${(mmRaw as PromiseRejectedResult).reason}`);
+      const nextDrawDate = getNextDrawDateET([2, 5], 23, 0);
+      await supabase.from('jackpot_snapshots').delete().eq('game_id', 'mega-millions');
+      await supabase.from('jackpot_snapshots').insert({
+        game_id: 'mega-millions',
+        jackpot_amount: JACKPOT_FALLBACKS['mega-millions'].amount,
+        jackpot_millions: JACKPOT_FALLBACKS['mega-millions'].millions,
+        cash_value: JACKPOT_FALLBACKS['mega-millions'].cashValue,
+        next_draw_date: nextDrawDate || null,
+        next_draw_time: '11:00 PM ET',
+        trending: 'up',
+        trend_value: null,
+        is_record: false,
+      });
     }
 
-    // ── Cash4Life ──────────────────────────────────────────────────────────────
-    // NY API fields: draw_date, winning_numbers ("n1 n2 n3 n4 n5"), cash_ball
-    if (c4lRaw.status === 'fulfilled') {
-      const rows = c4lRaw.value;
+    // ── Millionaire for Life (replaced Cash4Life + Lucky for Life as of Feb 22, 2026) ──
+    if (mflRaw.status === 'fulfilled') {
+      const rows = mflRaw.value;
+      // Daily draw at 11:15 PM ET
+      const nextDrawDate = getNextDrawDateET([0,1,2,3,4,5,6], 23, 15);
 
       const fixedDrawRows = rows
         .map((r: any) => {
-          const mainNums = parseNumbers(r.winning_numbers).slice(0, 5);
-          // cash_ball is a separate field
-          const cb = r.cash_ball ? parseInt(String(r.cash_ball).trim(), 10) : null;
+          // Try multiple field name patterns for the NY dataset
+          const winningNums = r.winning_numbers || r.numbers || r.winning_number;
+          const mainNums = parseNumbers(winningNums).slice(0, 5);
+          // Millionaire Ball (bonus)
+          const mbRaw = r.millionaire_ball || r.bonus_ball || r.bonus_number;
+          const mb = mbRaw ? parseInt(String(mbRaw).trim(), 10) : null;
           const date = toISODate(r.draw_date);
-          if (!date || mainNums.length < 4) return null;
+          if (!date || mainNums.length < 5) return null;
+
           return {
-            game_id: 'cash4life',
+            game_id: 'millionaire-for-life',
             draw_date: date,
-            draw_time: '9:00 PM ET',
+            draw_time: '11:15 PM ET',
             draw_number: null,
             numbers: mainNums,
-            bonus_number: cb && !isNaN(cb) ? cb : null,
-            bonus_label: 'CB',
-            jackpot_amount: '$1K/day',
+            bonus_number: mb && !isNaN(mb) ? mb : null,
+            bonus_label: 'MB',
+            jackpot_amount: '$1M/yr',
             jackpot_won: false,
             winners_count: 0,
             match_five: 0,
@@ -348,34 +410,58 @@ export async function GET() {
         const { error } = await supabase
           .from('draw_results')
           .upsert(fixedDrawRows, { onConflict: 'game_id,draw_date,draw_time', ignoreDuplicates: false });
-        if (error) errors.push(`Cash4Life draws: ${error.message}`);
-        else synced['cash4life_draws'] = fixedDrawRows.length;
+        if (error) errors.push(`Millionaire for Life draws: ${error.message}`);
+        else synced['millionaire_for_life_draws'] = fixedDrawRows.length;
 
         const freqData = computeFrequencies(
-          'cash4life',
+          'millionaire-for-life',
           fixedDrawRows.map((r: any) => ({ numbers: r.numbers })),
-          60
+          50
         );
         const { error: fErr } = await supabase
           .from('number_frequencies')
           .upsert(freqData, { onConflict: 'game_id,number_value' });
-        if (fErr) errors.push(`Cash4Life frequencies: ${fErr.message}`);
-        else synced['cash4life_frequencies'] = freqData.length;
+        if (fErr) errors.push(`Millionaire for Life frequencies: ${fErr.message}`);
+        else synced['millionaire_for_life_frequencies'] = freqData.length;
       }
+
+      // Always upsert jackpot snapshot for Millionaire for Life
+      await supabase.from('jackpot_snapshots').delete().eq('game_id', 'millionaire-for-life');
+      const { error: jErr } = await supabase.from('jackpot_snapshots').insert({
+        game_id: 'millionaire-for-life',
+        jackpot_amount: '$1M/yr',
+        jackpot_millions: null,
+        cash_value: null,
+        next_draw_date: nextDrawDate || null,
+        next_draw_time: '11:15 PM ET',
+        trending: 'neutral',
+        trend_value: null,
+        is_record: false,
+      });
+      if (jErr) errors.push(`Millionaire for Life jackpot: ${jErr.message}`);
+      else synced['millionaire_for_life_jackpot'] = 1;
     } else {
-      errors.push(`Cash4Life fetch: ${(c4lRaw as PromiseRejectedResult).reason}`);
+      errors.push(`Millionaire for Life fetch: ${(mflRaw as PromiseRejectedResult).reason}`);
+      // Upsert fallback snapshot
+      const nextDrawDate = getNextDrawDateET([0,1,2,3,4,5,6], 23, 15);
+      await supabase.from('jackpot_snapshots').delete().eq('game_id', 'millionaire-for-life');
+      await supabase.from('jackpot_snapshots').insert({
+        game_id: 'millionaire-for-life',
+        jackpot_amount: '$1M/yr',
+        jackpot_millions: null,
+        cash_value: null,
+        next_draw_date: nextDrawDate || null,
+        next_draw_time: '11:15 PM ET',
+        trending: 'neutral',
+        trend_value: null,
+        is_record: false,
+      });
     }
 
     // ── Pick 3 & Pick 4 ────────────────────────────────────────────────────────
-    // NY API fields: draw_date, win4_midday, win4_evening, pick3_midday, pick3_evening
-    // NOTE: Pick3/Pick4 have 2 draws/day. We use draw_number to differentiate
-    // and rely on the unique index on (game_id, draw_date) by deduplicating per session.
     if (p34Raw.status === 'fulfilled') {
       const rows = p34Raw.value;
 
-      // For Pick3/Pick4, since there are 2 draws per day and the DB unique constraint
-      // is on (game_id, draw_date), we only keep the EVENING draw (most recent per day)
-      // to avoid conflicts. Midday draws are stored with a modified date key.
       const pick3Map = new Map<string, any>();
       const pick4Map = new Map<string, any>();
 
@@ -383,9 +469,9 @@ export async function GET() {
         const date = toISODate(r.draw_date);
         if (!date) continue;
 
-        // Pick 3 — try field names used by NY Open Data
-        const p3Evening = r.pick3_evening || r.evening_pick3 || r.pick_3_evening;
-        const p3Midday  = r.pick3_midday  || r.midday_pick3  || r.pick_3_midday;
+        // Pick 3 — try all known field name variants from NY Open Data
+        const p3Evening = r.pick3_evening || r.evening_pick3 || r.pick_3_evening || r.daily_numbers_evening;
+        const p3Midday  = r.pick3_midday  || r.midday_pick3  || r.pick_3_midday  || r.daily_numbers_midday;
 
         if (p3Evening) {
           const nums = parseNumbers(String(p3Evening));
@@ -409,7 +495,7 @@ export async function GET() {
         }
         if (p3Midday) {
           const nums = parseNumbers(String(p3Midday));
-          if (nums.length === 3 && !pick3Map.has(`${date}_evening`)) {
+          if (nums.length === 3) {
             pick3Map.set(`${date}_midday`, {
               game_id: 'pick3',
               draw_date: date,
@@ -428,9 +514,9 @@ export async function GET() {
           }
         }
 
-        // Pick 4 — try field names used by NY Open Data
-        const p4Evening = r.pick4_evening || r.evening_pick4 || r.win4_evening || r.pick_4_evening;
-        const p4Midday  = r.pick4_midday  || r.midday_pick4  || r.win4_midday  || r.pick_4_midday;
+        // Pick 4 — try all known field name variants
+        const p4Evening = r.pick4_evening || r.evening_pick4 || r.win4_evening || r.pick_4_evening || r.win_4_evening;
+        const p4Midday  = r.pick4_midday  || r.midday_pick4  || r.win4_midday  || r.pick_4_midday  || r.win_4_midday;
 
         if (p4Evening) {
           const nums = parseNumbers(String(p4Evening));
@@ -454,7 +540,7 @@ export async function GET() {
         }
         if (p4Midday) {
           const nums = parseNumbers(String(p4Midday));
-          if (nums.length === 4 && !pick4Map.has(`${date}_evening`)) {
+          if (nums.length === 4) {
             pick4Map.set(`${date}_midday`, {
               game_id: 'pick4',
               draw_date: date,
@@ -515,10 +601,9 @@ export async function GET() {
         else synced['pick4_frequencies'] = freqData.length;
       }
 
-      // Log raw field names from first row for debugging
+      // Log raw field names for debugging
       if (rows.length > 0) {
-        const sampleKeys = Object.keys(rows[0]);
-        console.log('[sync-lottery] Pick3/4 API fields:', sampleKeys.join(', '));
+        console.log('[sync-lottery] Pick3/4 API fields:', Object.keys(rows[0]).join(', '));
       }
     } else {
       errors.push(`Pick 3/4 fetch: ${(p34Raw as PromiseRejectedResult).reason}`);
