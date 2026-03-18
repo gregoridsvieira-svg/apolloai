@@ -37,7 +37,18 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       setLoading(false);
     });
 
-    return () => subscription.unsubscribe();
+    // If session-only mode, sign out when tab/browser closes
+    const handleUnload = () => {
+      if (sessionStorage.getItem('apollo_session_only') === 'true') {
+        supabase.auth.signOut();
+      }
+    };
+    window.addEventListener('beforeunload', handleUnload);
+
+    return () => {
+      subscription.unsubscribe();
+      window.removeEventListener('beforeunload', handleUnload);
+    };
   }, []);
 
   // Email/Password Sign Up
@@ -59,7 +70,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   };
 
   // Email/Password Sign In
-  const signIn = async (email: string, password: string) => {
+  const signIn = async (email: string, password: string, rememberMe: boolean = true) => {
     const { data, error } = await supabase.auth.signInWithPassword({
       email,
       password
@@ -71,6 +82,13 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       await supabase.auth.signOut();
       const err = new Error('EMAIL_NOT_CONFIRMED');
       throw err;
+    }
+
+    // Track session-only preference
+    if (!rememberMe) {
+      sessionStorage.setItem('apollo_session_only', 'true');
+    } else {
+      sessionStorage.removeItem('apollo_session_only');
     }
 
     return data;

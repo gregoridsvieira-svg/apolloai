@@ -19,6 +19,7 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [unconfirmedEmail, setUnconfirmedEmail] = useState('');
+  const [rememberMe, setRememberMe] = useState(true);
 
   const bg = isDark ? 'hsl(222, 47%, 6%)' : '#f1f5f9';
   const cardBg = isDark ? 'hsl(222, 47%, 9%)' : '#ffffff';
@@ -39,7 +40,7 @@ export default function LoginPage() {
     }
     setLoading(true);
     try {
-      await signIn(email, password);
+      await signIn(email, password, rememberMe);
       router.replace('/games-dashboard');
     } catch (err: any) {
       if (err?.message === 'EMAIL_NOT_CONFIRMED') {
@@ -154,7 +155,39 @@ export default function LoginPage() {
           </div>
 
           {/* Forgot password */}
-          <div className="flex justify-end -mt-2">
+          <div className="flex justify-between items-center -mt-2">
+            {/* Keep me logged in */}
+            <label className="flex items-center gap-2 cursor-pointer select-none group">
+              <div className="relative">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  className="sr-only"
+                />
+                <div
+                  className="w-4 h-4 rounded flex items-center justify-center transition-all"
+                  style={{
+                    background: rememberMe ? 'hsl(38, 92%, 45%)' : 'transparent',
+                    border: rememberMe
+                      ? '1px solid hsl(38, 92%, 45%)'
+                      : isDark
+                      ? '1px solid hsl(222, 30%, 30%)'
+                      : '1px solid #cbd5e1',
+                  }}
+                >
+                  {rememberMe && (
+                    <svg width="10" height="8" viewBox="0 0 10 8" fill="none">
+                      <path d="M1 4L3.5 6.5L9 1" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  )}
+                </div>
+              </div>
+              <span className="text-xs font-medium" style={{ color: labelColor }}>
+                Keep me logged in
+              </span>
+            </label>
+
             <Link
               href="/forgot-password"
               className="text-xs font-medium hover:underline"
