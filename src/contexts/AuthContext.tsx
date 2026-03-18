@@ -20,20 +20,67 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   const [loading, setLoading] = useState(true);
   const supabase = createClient();
 
+  // Clears all stale Supabase auth tokens from localStorage and cookies
+  const clearStaleTokens = () => {
+    try {
+      // Clear localStorage keys that belong to Supabase (both raw and prefixed)
+      Object.keys(localStorage).forEach((key) => {
+        if (
+          key.startsWith('sb-') ||
+          key.startsWith('sb_') ||
+          key.includes('supabase') ||
+          key.includes('auth-token')
+        ) {
+          localStorage.removeItem(key);
+        }
+      });
+    } catch {}
+    try {
+      // Clear Supabase-related cookies
+      document.cookie.split(';').forEach((c) => {
+        const name = c.trim().split('=')[0];
+        if (
+          name.startsWith('sb-') ||
+          name.startsWith('sb_') ||
+          name.includes('supabase')
+        ) {
+          document.cookie = `${name}=; Path=/; Max-Age=0; SameSite=None; Secure`;
+        }
+      });
+    } catch {}
+  };
+
   useEffect(() => {
     // Get initial session
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
-      setUser(session?.user ?? null);
+    supabase.auth.getSession().then(({ data: { session }, error }) => {
+      if (error || !session) {
+        // If there's an error getting the session (e.g. invalid refresh token),
+        // clear stale tokens so Supabase doesn't keep retrying with a bad token
+        if (error?.message?.toLowerCase().includes('refresh token')) {
+          clearStaleTokens();
+        }
+        setSession(null);
+        setUser(null);
+      } else {
+        setSession(session);
+        setUser(session.user ?? null);
+      }
       setLoading(false);
     });
 
     // Listen for auth changes
     const {
       data: { subscription }
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      setSession(session);
-      setUser(session?.user ?? null);
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT' || (event === 'TOKEN_REFRESHED' && !session)) {
+        // Clear any stale tokens to prevent refresh-token-not-found loops
+        clearStaleTokens();
+        setSession(null);
+        setUser(null);
+      } else {
+        setSession(session);
+        setUser(session?.user ?? null);
+      }
       setLoading(false);
     });
 
